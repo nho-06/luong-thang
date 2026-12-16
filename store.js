@@ -1,6 +1,5 @@
-import { firebaseConfig } from "./config.js";
 
-const OWNER = "Tz9fec60iPXfg5gYPYycYxaFPwG3";
+import { firebaseConfig } from "./config.js";
 
 function checkPath(group, id) {
   if (
@@ -23,7 +22,7 @@ export async function openStore(
     !firebaseConfig.databaseURL
   ) {
     throw new Error(
-      "config.js cần có apiKey và databaseURL của dự án Firebase."
+      "config.js cần có apiKey và databaseURL."
     );
   }
 
@@ -46,14 +45,10 @@ export async function openStore(
       )
     ]);
   } catch (error) {
-    console.error(
-      "[Lương tháng] Lỗi tải Firebase SDK",
-      error
-    );
+    console.error("Lỗi tải Firebase SDK", error);
 
     throw new Error(
-      "Không tải được Firebase SDK từ www.gstatic.com. " +
-      "Xem lỗi gốc trong Console."
+      "Không tải được Firebase SDK."
     );
   }
 
@@ -68,7 +63,8 @@ export async function openStore(
     setPersistence,
     browserLocalPersistence,
     signInWithPopup,
-    GoogleAuthProvider
+    GoogleAuthProvider,
+    onAuthStateChanged
   } = authSDK;
 
   const {
@@ -104,6 +100,28 @@ export async function openStore(
 
   await auth.authStateReady();
 
+  const user = auth.currentUser;
+
+  let stopData;
+  let stopConnection;
+
+  onAuthStateChanged(auth, currentUser => {
+    if (currentUser?.uid !== user?.uid) {
+      stopData?.();
+      stopConnection?.();
+
+      onData({
+        jobs: {},
+        shifts: {},
+        plans: {},
+        studies: {}
+      });
+
+      location.reload();
+    }
+  });
+
+  // Đăng nhập hoặc chuyển tài khoản Google
   onAuthReady(
     async () => {
       const provider = new GoogleAuthProvider();
@@ -116,10 +134,8 @@ export async function openStore(
 
       location.reload();
     },
-    auth.currentUser?.email
+    user?.email
   );
-
-  const user = auth.currentUser;
 
   if (!user) {
     onStatus(
@@ -135,7 +151,8 @@ export async function openStore(
     firebaseConfig.databaseURL
   );
 
-  const userPath = `users/${OWNER}`;
+  // Mỗi tài khoản có đường dẫn dữ liệu riêng
+  const userPath = `users/${user.uid}`;
   const userRef = ref(db, userPath);
 
   let loaded = false;
@@ -156,7 +173,7 @@ export async function openStore(
     } else if (!loaded) {
       onStatus(
         "wait",
-        "Đang tải sổ cũ…"
+        "Đang tải dữ liệu cá nhân…"
       );
     } else {
       onStatus(
@@ -166,7 +183,7 @@ export async function openStore(
     }
   }
 
-  const stopConnection = onValue(
+  stopConnection = onValue(
     ref(db, ".info/connected"),
     snapshot => {
       connected = snapshot.val() === true;
@@ -174,28 +191,18 @@ export async function openStore(
     }
   );
 
-  let stopData;
-
   try {
     await new Promise((resolve, reject) => {
       stopData = onValue(
         userRef,
         snapshot => {
-          if (!snapshot.exists()) {
-            failed = true;
-            showStatus();
-
-            reject(
-              new Error(
-                "Không tìm thấy sổ cũ. " +
-                "Kiểm tra databaseURL và nhánh users trong Firebase."
-              )
-            );
-
+          if (auth.currentUser?.uid !== user.uid) {
             return;
           }
 
-          const value = snapshot.val();
+          // Tài khoản mới chưa có dữ liệu
+          // sẽ được sử dụng sổ trống.
+          const value = snapshot.val() || {};
 
           onData({
             jobs: value.jobs || {},
@@ -210,47 +217,55 @@ export async function openStore(
           showStatus();
           resolve();
         },
+
         error => {
           failed = true;
           showStatus();
 
           console.error(
-            "[Lương tháng] Lỗi đọc sổ",
+            "Lỗi đọc dữ liệu cá nhân",
             error
           );
 
           reject(
             new Error(
-              `Firebase từ chối đọc sổ (${
+              `Firebase từ chối đọc dữ liệu (${
                 error.code || error.message
-              }). ` +
-              "Kiểm tra Gmail trong settings/ownerEmail " +
-              "và Rules đã Publish."
+              }). Kiểm tra Database Rules.`
             )
           );
         }
       );
     });
   } catch (error) {
-    stopConnection();
+    stopConnection?.();
     stopData?.();
 
     throw error;
   }
 
+  function checkSession() {
+    if (auth.currentUser?.uid !== user.uid) {
+      throw new Error(
+        "Tài khoản đã thay đổi. Hãy tải lại trang."
+      );
+    }
+
+    if (failed || !loaded) {
+      throw new Error(
+        "Chưa có quyền truy cập dữ liệu."
+      );
+    }
+  }
+
   return {
-    id: () => push(userRef).key,
+    id: () => {
+      checkSession();
+      return push(userRef).key;
+    },
 
     async putMany(group, rows) {
-      if (
-        auth.currentUser?.uid !== user.uid ||
-        failed ||
-        !loaded
-      ) {
-        throw new Error(
-          "Phiên truy cập đã thay đổi. Hãy tải lại trang."
-        );
-      }
+      checkSession();
 
       const updates = {};
 
@@ -264,17 +279,7 @@ export async function openStore(
     },
 
     async put(group, id, value) {
-      if (auth.currentUser?.uid !== user.uid) {
-        throw new Error(
-          "Phiên đã thay đổi. Hãy tải lại trang."
-        );
-      }
-
-      if (failed || !loaded) {
-        throw new Error(
-          "Chưa có quyền truy cập sổ."
-        );
-      }
+      checkSession();
 
       checkPath(group, id);
 
